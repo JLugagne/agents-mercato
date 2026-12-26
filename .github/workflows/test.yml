@@ -101,3 +101,73 @@ jobs:
         run: go mod download
       - name: Build
         run: go build ./...
+
+  tag:
+    runs-on: ubuntu-latest
+    needs: [lint, test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: auto-tag-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Create and push version tag
+        id: tag
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          EXISTING="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          if [ -n "$EXISTING" ]; then
+            echo "HEAD is already tagged: ${EXISTING} - skipping"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          LAST_TAG="$(git tag -l 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [ -n "$LAST_TAG" ]; then
+            RANGE="${LAST_TAG}..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+
+          SUBJECTS="$(git log "$RANGE" --format='%s')"
+          BODIES="$(git log "$RANGE" --format='%B')"
+
+          BUMP="patch"
+          if printf '%s\n' "$SUBJECTS" | grep -qE '^[a-zA-Z]+(\([^)]+\))?!:' \
+            || printf '%s\n' "$BODIES" | grep -qE '^BREAKING[ -]CHANGE:'; then
+            BUMP="major"
+          elif printf '%s\n' "$SUBJECTS" | grep -qE '^feat(\([^)]+\))?:'; then
+            BUMP="minor"
+          fi
+
+          BASE="${LAST_TAG:-v0.0.0}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE#v}"
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+
+          NEXT="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "Tagging HEAD with ${NEXT} (bump: ${BUMP}, previous: ${LAST_TAG:-none})"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT" -m "$NEXT"
+          git push origin "$NEXT"
+          echo "tag=${NEXT}" >> "$GITHUB_OUTPUT"
+      - name: Trigger release workflow
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh workflow run release.yml --ref "${{ github.ref_name }}" -f "tag=${TAG}"

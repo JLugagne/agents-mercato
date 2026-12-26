@@ -4,18 +4,32 @@ on:
   push:
     tags:
       - "v*"
+  # Tags pushed with GITHUB_TOKEN do not trigger push-triggered workflows,
+  # so the auto-tag job in CI dispatches this workflow explicitly.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v1.2.3)"
+        required: true
+        type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     env:
       HAS_GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-go@v7
@@ -30,6 +44,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
 
       - name: Sign checksums
         if: env.HAS_GPG_KEY == 'true'
@@ -41,4 +56,4 @@ jobs:
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
             --detach-sign --output dist/checksums.txt.sig dist/checksums.txt
-          gh release upload "$GITHUB_REF_NAME" dist/checksums.txt.sig --clobber
+          gh release upload "$RELEASE_TAG" dist/checksums.txt.sig --clobber

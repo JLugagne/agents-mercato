@@ -1,0 +1,68 @@
+name: Dependabot Automerge
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  automerge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge green Dependabot PR
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT_PRS: ${{ toJson(github.event.workflow_run.pull_requests) }}
+        run: |
+          set -euo pipefail
+
+          PR_NUMBER="$(printf '%s' "$EVENT_PRS" | jq -r '.[0].number // empty')"
+          EVENT_HEAD_SHA="$(printf '%s' "$EVENT_PRS" | jq -r '.[0].head.sha // empty')"
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER="$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}/pulls" \
+              --jq '[.[] | select(.state == "open")][0].number // empty')"
+          fi
+
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open pull request found for ${HEAD_SHA}"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PR="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")"
+          AUTHOR="$(printf '%s' "$PR" | jq -r '.user.login')"
+          STATE="$(printf '%s' "$PR" | jq -r '.state')"
+          PR_HEAD_SHA="$(printf '%s' "$PR" | jq -r '.head.sha')"
+
+          if [ "$STATE" != "open" ] || [ "$AUTHOR" != "dependabot[bot]" ]; then
+            echo "PR #${PR_NUMBER} is not an open Dependabot PR (state=${STATE}, author=${AUTHOR}) - skipping"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -n "$EVENT_HEAD_SHA" ] && [ "$PR_HEAD_SHA" != "$EVENT_HEAD_SHA" ]; then
+            echo "PR #${PR_NUMBER} moved from ${EVENT_HEAD_SHA} to ${PR_HEAD_SHA} - waiting for the new CI run"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          gh pr merge "$PR_NUMBER" --squash --delete-branch
+          echo "Merged Dependabot PR #${PR_NUMBER}"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+      - name: Dispatch CI on main after merge
+        if: steps.merge.outputs.merged == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run test.yml --ref main

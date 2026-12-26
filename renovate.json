@@ -9,6 +9,10 @@
     "gomodTidy"
   ],
   "minimumReleaseAge": "3 days",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null
+  },
   "automerge": true,
   "automergeType": "pr",
   "platformAutomerge": false,
